@@ -8,7 +8,12 @@ Built for [Home Assistant](https://www.home-assistant.io/) integrations, followi
 
 The NEP API allows only one active session per account. Logging in from a second device or client invalidates earlier sessions, and subsequent requests return HTTP 401.
 
-Do not use the same account simultaneously from the web portal, mobile app, and this library. If a session is invalidated, the library raises `NepAuthError` and clears the stored token so the next request can re-authenticate.
+Do not use the same account simultaneously from the web portal, mobile app, and this library. If a session that was working is invalidated, the library signs in again and retries the request once, which in turn ends the other client's session. It raises `NepAuthError` only when the credentials are rejected or the retried request is rejected too.
+
+## Data caveats
+
+- Current power (`now`) is the last value a device reported. The API keeps returning it while the device is not reporting, which happens with weak Wi-Fi and every night after the inverters shut down, until the daily values reset at midnight. Check `DeviceStatisticsOverview.last_update_datetime()` to tell fresh values from stale ones.
+- Per-module lifetime energy (`Module.total_power`) is not a meter reading. The API splits the device's lifetime energy across its modules in proportion to each module's share of today's energy, so the value rises and falls during the day. Use the device's lifetime energy for totals that only increase.
 
 ## Features
 
