@@ -2,16 +2,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import copy
 import hashlib
 import json
+from typing import Any
+from unittest.mock import AsyncMock, Mock
 
+import aiohttp
 import pytest
 from aiohttp import ClientSession
-from aioresponses import aioresponses
+from aioresponses import CallbackResult, aioresponses
+from yarl import URL
 
 from aionepviewer import NepViewer
-from aionepviewer.const import API_BASE_PATH, DEFAULT_HOST
-from aionepviewer.exceptions import NepApiError, NepAuthError
+from aionepviewer.auth import read_response
+from aionepviewer.const import API_BASE_PATH, DEFAULT_HOST, REQUEST_TIMEOUT
+from aionepviewer.exceptions import (
+    NepApiError,
+    NepAuthError,
+    NepConnectionError,
+    NepTimeoutError,
+)
 
 from .conftest import (
     ACCOUNT_INFO_RESPONSE,
@@ -31,8 +43,14 @@ from .conftest import (
 BASE = f"{DEFAULT_HOST}{API_BASE_PATH}"
 
 
-def _mock_sign_in(m: aioresponses) -> None:
-    m.post(f"{BASE}/sign-in", payload=SIGN_IN_RESPONSE)
+def _mock_sign_in(m: aioresponses, token: str = "fake.jwt.token") -> None:
+    payload: Any = copy.deepcopy(SIGN_IN_RESPONSE)
+    payload["data"]["tokenInfo"]["token"] = token
+    m.post(f"{BASE}/sign-in", payload=payload)
+
+
+def _calls(m: aioresponses, path: str) -> list[Any]:
+    return list(m.requests.get(("POST", URL(f"{BASE}{path}")), []))
 
 
 @pytest.mark.asyncio
@@ -115,18 +133,33 @@ async def test_get_site_modules() -> None:
         assert modules_data.devices[0].modules[0].now == 400
 
 
-@pytest.mark.asyncio
-async def test_auth_error() -> None:
+@pytest.mark.parametrize("code", [401, 202, 203, 204, 258])
+async def test_auth_error(code: int) -> None:
+    """Rejected credentials must not be retried: the backend locks the account."""
     with aioresponses() as m:
         m.post(
             f"{BASE}/sign-in",
-            payload={"code": 401, "msg": "Invalid credentials", "data": {}},
+            payload={"code": code, "msg": "Invalid credentials", "data": {}},
         )
 
         async with ClientSession() as session:
             client = NepViewer(session, "bad@example.com", "wrong")
             with pytest.raises(NepAuthError):
                 await client.authenticate()
+
+
+async def test_sign_in_codes_are_api_errors_elsewhere() -> None:
+    """Only sign-in treats codes like 204 as rejected credentials."""
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/list", payload={"code": 204, "msg": "", "data": {}})
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            with pytest.raises(NepApiError):
+                await client.get_devices()
+
+        assert len(_calls(m, "/sign-in")) == 1
 
 
 @pytest.mark.asyncio
@@ -271,6 +304,166 @@ async def test_http_401_raises_auth_error() -> None:
             client = NepViewer(session, "test@example.com", "password")
             with pytest.raises(NepAuthError, match="HTTP 401"):
                 await client.get_devices()
+            assert client._auth.token is None
+
+        # The token was issued for this request, so signing in again is futile.
+        assert len(_calls(m, "/sign-in")) == 1
+
+
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        {"status": 401, "body": ""},
+        {"payload": {"code": 401, "msg": "Token expired", "data": {}}},
+        {"payload": {"code": 223, "msg": "Please log out and log in again"}},
+    ],
+    ids=["http-status", "api-code", "signed-in-elsewhere"],
+)
+async def test_invalidated_session_signs_in_again(rejection: dict[str, Any]) -> None:
+    """A token that is rejected after working is replaced, and the request retried."""
+    with aioresponses() as m:
+        _mock_sign_in(m, "first.token")
+        _mock_sign_in(m, "second.token")
+        m.post(f"{BASE}/device/list", **rejection)
+        m.post(f"{BASE}/device/list", payload=DEVICE_LIST_RESPONSE)
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            await client.authenticate()
+            devices = await client.get_devices()
+
+        assert devices[0].sn == "AABB1122"
+        assert client._auth.token == "second.token"
+        assert len(_calls(m, "/sign-in")) == 2
+        tokens = [
+            c.kwargs["headers"]["authorization"] for c in _calls(m, "/device/list")
+        ]
+        assert tokens == ["first.token", "second.token"]
+
+
+async def test_rejected_again_after_signing_in_raises() -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m, "first.token")
+        _mock_sign_in(m, "second.token")
+        m.post(f"{BASE}/device/list", status=401, body="", repeat=True)
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            await client.authenticate()
+            with pytest.raises(NepAuthError):
+                await client.get_devices()
+            assert client._auth.token is None
+
+        assert len(_calls(m, "/sign-in")) == 2
+        assert len(_calls(m, "/device/list")) == 2
+
+
+async def test_logout_with_invalidated_session_does_not_sign_in_again() -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/account/loginOut", status=401, body="")
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            await client.authenticate()
+            with pytest.raises(NepAuthError):
+                await client.logout()
+            assert client._auth.token is None
+
+        assert len(_calls(m, "/sign-in")) == 1
+
+
+async def test_concurrent_requests_share_one_sign_in() -> None:
+    """Parallel sign-ins would invalidate each other's tokens."""
+
+    async def slow_sign_in(url: URL, **kwargs: Any) -> CallbackResult:
+        await asyncio.sleep(0.01)  # Let the other requests start meanwhile.
+        return CallbackResult(payload=SIGN_IN_RESPONSE)
+
+    with aioresponses() as m:
+        m.post(f"{BASE}/sign-in", callback=slow_sign_in, repeat=True)
+        m.post(f"{BASE}/device/list", payload=DEVICE_LIST_RESPONSE, repeat=True)
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            results = await asyncio.gather(*(client.get_devices() for _ in range(3)))
+
+        assert all(devices[0].sn == "AABB1122" for devices in results)
+        assert len(_calls(m, "/sign-in")) == 1
+
+
+async def test_requests_have_a_timeout() -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/list", payload=DEVICE_LIST_RESPONSE)
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            await client.get_devices()
+
+        for path in ("/sign-in", "/device/list"):
+            assert _calls(m, path)[0].kwargs["timeout"].total == REQUEST_TIMEOUT
+
+
+async def test_request_timeout_raises_timeout_error() -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/list", exception=aiohttp.ServerTimeoutError("slow"))
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            with pytest.raises(NepTimeoutError):
+                await client.get_devices()
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        (aiohttp.ClientPayloadError("truncated"), NepConnectionError),
+        (TimeoutError(), NepTimeoutError),
+    ],
+)
+async def test_errors_while_reading_body_are_wrapped(
+    error: Exception, expected: type[Exception]
+) -> None:
+    resp = Mock(status=200, read=AsyncMock(side_effect=error))
+    with pytest.raises(expected):
+        await read_response(resp)
+
+
+@pytest.mark.parametrize("body", ["", "<html>Bad Gateway</html>", "[]"])
+async def test_malformed_body_raises_api_error(body: str) -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/list", body=body)
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            with pytest.raises(NepApiError):
+                await client.get_devices()
+
+
+@pytest.mark.parametrize("status", [500, 502, 503])
+async def test_server_error_raises_connection_error(status: int) -> None:
+    """A failing server is unreachable for the caller, not an API error."""
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/list", status=status, body="<html>Bad Gateway</html>")
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            with pytest.raises(NepConnectionError, match=f"HTTP {status}"):
+                await client.get_devices()
+
+
+async def test_null_data_is_treated_as_empty() -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/list", payload={"code": 200, "msg": "", "data": None})
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            assert await client.get_devices() == []
 
 
 def test_sign_header_computed() -> None:

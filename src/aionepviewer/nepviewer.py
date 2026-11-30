@@ -6,9 +6,9 @@ from typing import Any
 
 import aiohttp
 
-from .auth import NepAuth
+from .auth import NepAuth, read_response
 from .const import DEFAULT_HOST
-from .exceptions import NepApiError, NepAuthError
+from .exceptions import NepAuthError
 from .models.auth import AccountInfo, AuthData
 from .models.chart import ChartData, ChartType, DateStatistics, DateStatisticsType
 from .models.device import (
@@ -79,35 +79,28 @@ class NepViewer:
         path: str,
         *,
         json_body: dict[str, Any] | None = None,
+        reauthenticate: bool = True,
     ) -> dict[str, Any]:
         """Make an authenticated request and process the response envelope.
 
         Returns the ``data`` field from the API response envelope.
+
+        The API allows one session per account, so signing in from another
+        client invalidates our token.  When a token that was already in use
+        is rejected, sign in again and retry the request once, so callers
+        only see :class:`NepAuthError` when signing in again does not help.
         """
-        resp = await self._auth.request(method, path, json_body=json_body)
-
-        if resp.status in (401, 403):
-            self._auth.clear_token()
-            raise NepAuthError(f"Authentication failed (HTTP {resp.status})")
-
-        try:
-            result = await resp.json(content_type=None)
-        except Exception as err:
-            text = await resp.text()
-            raise NepApiError(resp.status, f"Invalid JSON response: {text}") from err
-
-        code = result.get("code", 0)
-        msg = result.get("msg", "")
-
-        if code in (401, 403):
-            self._auth.clear_token()
-            raise NepAuthError(f"Authentication failed: {msg}")
-
-        if code != 200:
-            raise NepApiError(code, msg)
-
-        data: dict[str, Any] = result.get("data", {})
-        return data
+        retry = reauthenticate and self._auth.is_token_valid
+        while True:
+            token = await self._auth.ensure_token()
+            resp = await self._auth.request(method, path, json_body=json_body)
+            try:
+                return await read_response(resp)
+            except NepAuthError:
+                self._auth.clear_token(token)
+                if not retry:
+                    raise
+                retry = False
 
     # ------------------------------------------------------------------
     # Authentication
@@ -127,7 +120,8 @@ class NepViewer:
         After calling this, the token is cleared and any subsequent API
         calls will trigger a re-authentication.
         """
-        await self._request("POST", "/account/loginOut")
+        # Signing in again only to log out would end another client's session.
+        await self._request("POST", "/account/loginOut", reauthenticate=False)
         self._auth.clear_token()
 
     async def get_account_info(self) -> AccountInfo:

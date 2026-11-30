@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import time
@@ -9,7 +10,15 @@ from typing import Any
 
 import aiohttp
 
-from .const import API_BASE_PATH, DEFAULT_HEADERS, DEFAULT_HOST, TOKEN_EXPIRY_MARGIN
+from .const import (
+    API_BASE_PATH,
+    CREDENTIALS_REJECTED_CODES,
+    DEFAULT_HEADERS,
+    DEFAULT_HOST,
+    REQUEST_TIMEOUT,
+    TOKEN_EXPIRY_MARGIN,
+    TOKEN_REJECTED_CODES,
+)
 from .exceptions import (
     NepApiError,
     NepAuthError,
@@ -17,6 +26,61 @@ from .exceptions import (
     NepTimeoutError,
 )
 from .models.auth import AuthData, TokenInfo
+
+
+async def read_response(
+    resp: aiohttp.ClientResponse,
+    auth_codes: frozenset[int] = TOKEN_REJECTED_CODES,
+) -> dict[str, Any]:
+    """Read an API response and return the ``data`` field of its envelope.
+
+    Raises
+    ------
+    NepAuthError
+        If the API rejected the token or the credentials, by HTTP status or
+        by one of ``auth_codes`` in the envelope.
+    NepApiError
+        If the API reported any other failure or the body is not valid JSON.
+    NepConnectionError
+        If the server failed (HTTP 5xx) or the connection failed while
+        reading the body.
+    NepTimeoutError
+        If reading the body timed out.
+    """
+    if resp.status in (401, 403):
+        resp.release()
+        raise NepAuthError(f"Authentication failed (HTTP {resp.status})")
+
+    if resp.status >= 500:
+        resp.release()
+        raise NepConnectionError(f"Server error (HTTP {resp.status})")
+
+    try:
+        body = await resp.read()
+    except TimeoutError as err:
+        raise NepTimeoutError(f"Request timed out: {err}") from err
+    except aiohttp.ClientError as err:
+        raise NepConnectionError(f"Connection error: {err}") from err
+
+    try:
+        result = json.loads(body)
+    except ValueError as err:
+        text = body.decode(errors="replace")
+        raise NepApiError(resp.status, f"Invalid JSON response: {text}") from err
+    if not isinstance(result, dict):
+        raise NepApiError(resp.status, f"Unexpected response: {result!r}")
+
+    code = result.get("code", 0)
+    msg = result.get("msg", "")
+
+    if code in auth_codes:
+        raise NepAuthError(f"Authentication failed: {msg}")
+
+    if code != 200:
+        raise NepApiError(code, msg)
+
+    data: dict[str, Any] | None = result.get("data")
+    return data if data is not None else {}
 
 
 class NepAuth:
@@ -54,6 +118,9 @@ class NepAuth:
         self._password = password
         self._host = host.rstrip("/")
         self._token_info: TokenInfo | None = None
+        # Each sign-in invalidates the tokens issued before it, so concurrent
+        # requests must share a single sign-in.
+        self._sign_in_lock = asyncio.Lock()
 
     @property
     def token(self) -> str | None:
@@ -83,30 +150,23 @@ class NepAuth:
         """
         body = {"account": self._email, "password": self._password}
         resp = await self._raw_request("POST", "/sign-in", json_body=body, auth=False)
-
-        # Sign-in is auth-specific; parse the response inline.
-        if resp.status in (401, 403):
-            raise NepAuthError(f"Authentication failed (HTTP {resp.status})")
-
-        try:
-            result = await resp.json(content_type=None)
-        except Exception as err:
-            text = await resp.text()
-            raise NepApiError(resp.status, f"Invalid JSON response: {text}") from err
-
-        code = result.get("code", 0)
-        msg = result.get("msg", "")
-
-        if code in (401, 403):
-            raise NepAuthError(f"Authentication failed: {msg}")
-
-        if code != 200:
-            raise NepApiError(code, msg)
-
-        data: dict[str, Any] = result.get("data", {})
-        auth_data = AuthData(data)
+        auth_data = AuthData(
+            await read_response(resp, TOKEN_REJECTED_CODES | CREDENTIALS_REJECTED_CODES)
+        )
         self._token_info = auth_data.token_info
         return auth_data
+
+    async def ensure_token(self) -> str:
+        """Return a valid token, signing in first if there is none or it expired.
+
+        Concurrent callers wait for a single sign-in instead of each signing
+        in, which would invalidate the tokens the others just received.
+        """
+        async with self._sign_in_lock:
+            token_info = self._token_info
+            if token_info is None or not self.is_token_valid:
+                token_info = (await self.sign_in()).token_info
+            return token_info.token
 
     async def request(
         self,
@@ -120,13 +180,18 @@ class NepAuth:
         Returns the raw :class:`aiohttp.ClientResponse`.  The caller is
         responsible for parsing the response body.
         """
-        if not self.is_token_valid:
-            await self.sign_in()
+        await self.ensure_token()
         return await self._raw_request(method, path, json_body=json_body, auth=True)
 
-    def clear_token(self) -> None:
-        """Invalidate the stored token."""
-        self._token_info = None
+    def clear_token(self, token: str | None = None) -> None:
+        """Invalidate the stored token.
+
+        If ``token`` is given, the stored token is only cleared when it is
+        still that token, so a rejected request cannot discard a newer token
+        that a concurrent request already obtained.
+        """
+        if token is None or self.token == token:
+            self._token_info = None
 
     # ------------------------------------------------------------------
     # Internal
@@ -164,8 +229,10 @@ class NepAuth:
                 url,
                 data=body_bytes if body_bytes else None,
                 headers=headers,
+                timeout=aiohttp.ClientTimeout(total=REQUEST_TIMEOUT),
             )
-        except aiohttp.ClientError as err:
-            raise NepConnectionError(f"Connection error: {err}") from err
+        # aiohttp timeout errors are also ClientErrors, so check them first.
         except TimeoutError as err:
             raise NepTimeoutError(f"Request timed out: {err}") from err
+        except aiohttp.ClientError as err:
+            raise NepConnectionError(f"Connection error: {err}") from err

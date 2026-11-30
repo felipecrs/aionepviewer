@@ -37,6 +37,13 @@ class Module:
 
     @property
     def total_power(self) -> float:
+        """Lifetime energy the API allocates to this module, not a meter reading.
+
+        The API splits the lifetime energy of the device across its modules
+        in proportion to each module's share of today's energy.  The value
+        therefore rises and falls during the day, most of all in the morning.
+        Use the device's lifetime energy for totals that only increase.
+        """
         return self.raw_data.get("totalPower", 0)
 
     @property
