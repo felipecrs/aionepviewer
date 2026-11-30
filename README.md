@@ -6,9 +6,9 @@ Built for [Home Assistant](https://www.home-assistant.io/) integrations, followi
 
 ## Single-session limit
 
-The NEP API allows only one active session per account. Logging in from a second device or client invalidates earlier sessions, and subsequent requests return HTTP 401.
+The NEP API allows only one active session per account. Logging in from a second device or client invalidates earlier sessions, and subsequent requests return HTTP 401 or API code 223 ("Please log out and log in again").
 
-Do not use the same account simultaneously from the web portal, mobile app, and this library. If a session that was working is invalidated, the library signs in again and retries the request once, which in turn ends the other client's session. It raises `NepAuthError` only when the credentials are rejected or the retried request is rejected too.
+Do not use the same account simultaneously from the web portal, mobile app, and this library. If a session that was working is invalidated, the library signs in again and retries the request once, which in turn ends the other client's session. It raises `NepAuthError` only when the credentials are rejected or the retried request is rejected too. Rejected credentials raise `NepAuthError` right away and are never retried, because the backend locks the account after repeated failed sign-ins.
 
 ## Data caveats
 

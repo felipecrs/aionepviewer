@@ -12,10 +12,12 @@ import aiohttp
 
 from .const import (
     API_BASE_PATH,
+    CREDENTIALS_REJECTED_CODES,
     DEFAULT_HEADERS,
     DEFAULT_HOST,
     REQUEST_TIMEOUT,
     TOKEN_EXPIRY_MARGIN,
+    TOKEN_REJECTED_CODES,
 )
 from .exceptions import (
     NepApiError,
@@ -26,23 +28,32 @@ from .exceptions import (
 from .models.auth import AuthData, TokenInfo
 
 
-async def read_response(resp: aiohttp.ClientResponse) -> dict[str, Any]:
+async def read_response(
+    resp: aiohttp.ClientResponse,
+    auth_codes: frozenset[int] = TOKEN_REJECTED_CODES,
+) -> dict[str, Any]:
     """Read an API response and return the ``data`` field of its envelope.
 
     Raises
     ------
     NepAuthError
-        If the API rejected the token or the credentials.
+        If the API rejected the token or the credentials, by HTTP status or
+        by one of ``auth_codes`` in the envelope.
     NepApiError
         If the API reported any other failure or the body is not valid JSON.
     NepConnectionError
-        If the connection failed while reading the body.
+        If the server failed (HTTP 5xx) or the connection failed while
+        reading the body.
     NepTimeoutError
         If reading the body timed out.
     """
     if resp.status in (401, 403):
         resp.release()
         raise NepAuthError(f"Authentication failed (HTTP {resp.status})")
+
+    if resp.status >= 500:
+        resp.release()
+        raise NepConnectionError(f"Server error (HTTP {resp.status})")
 
     try:
         body = await resp.read()
@@ -62,7 +73,7 @@ async def read_response(resp: aiohttp.ClientResponse) -> dict[str, Any]:
     code = result.get("code", 0)
     msg = result.get("msg", "")
 
-    if code in (401, 403):
+    if code in auth_codes:
         raise NepAuthError(f"Authentication failed: {msg}")
 
     if code != 200:
@@ -139,7 +150,9 @@ class NepAuth:
         """
         body = {"account": self._email, "password": self._password}
         resp = await self._raw_request("POST", "/sign-in", json_body=body, auth=False)
-        auth_data = AuthData(await read_response(resp))
+        auth_data = AuthData(
+            await read_response(resp, TOKEN_REJECTED_CODES | CREDENTIALS_REJECTED_CODES)
+        )
         self._token_info = auth_data.token_info
         return auth_data
 
