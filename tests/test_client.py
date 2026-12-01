@@ -170,6 +170,12 @@ def _modules_page(devices: dict[str, list[str]], is_all: bool) -> dict[str, Any]
             id="device_across_pages",
         ),
         pytest.param(
+            [({"A1": ["P1"]}, False), ({"A1": ["P2"]}, False), ({"A1": ["P3"]}, True)],
+            [0, 1, 2],
+            {"A1": ["P1", "P2", "P3"]},
+            id="device_across_three_pages",
+        ),
+        pytest.param(
             [({"A1": ["P1"]}, False), ({"A1": ["P1"]}, False)],
             [0, 1],
             {"A1": ["P1"]},

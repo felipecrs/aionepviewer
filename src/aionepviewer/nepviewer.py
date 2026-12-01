@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import aiohttp
@@ -437,26 +438,23 @@ class NepViewer:
         first = result = await self.get_site_modules(sid, 0)
         if first.is_all:
             return first
-        # A page past the end has an empty list. Also stop when a page adds
-        # nothing new, in case the API ignores the page number.
         devices: dict[str, dict[str, Any]] = {}
         seen: set[tuple[str, str]] = set()
-        page = 0
-        while True:
-            new = False
+        for next_page in itertools.count(1):
+            before = len(devices) + len(seen)
             for device in result.devices:
-                if device.sn not in devices:
-                    devices[device.sn] = {**device.raw_data, "modules": []}
-                    new = True
+                merged = devices.setdefault(
+                    device.sn, {**device.raw_data, "modules": []}
+                )
                 for module in device.modules:
                     if (device.sn, module.plc_sn) not in seen:
                         seen.add((device.sn, module.plc_sn))
-                        devices[device.sn]["modules"].append(module.raw_data)
-                        new = True
-            if result.is_all or not new:
+                        merged["modules"].append(module.raw_data)
+            # Stop on a page that adds nothing: past the end it's empty, and an
+            # API that ignores the page number repeats itself.
+            if result.is_all or len(devices) + len(seen) == before:
                 break
-            page += 1
-            result = await self.get_site_modules(sid, page)
+            result = await self.get_site_modules(sid, next_page)
         return SiteModulesData(
             {
                 **first.raw_data,
