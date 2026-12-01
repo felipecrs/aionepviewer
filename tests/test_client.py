@@ -453,17 +453,17 @@ async def test_rejected_again_after_signing_in_raises() -> None:
         async with ClientSession() as session:
             client = NepViewer(session, "test@example.com", "password")
             await client.authenticate()
-            with pytest.raises(NepSessionError):
+            with pytest.raises(NepSessionError) as exc_info:
                 await client.get_devices()
             assert client._auth.token is None
 
+        # Callers stop retrying on NepAuthError, which this must not trigger.
+        assert not isinstance(exc_info.value, NepAuthError)
         assert len(_calls(m, "/sign-in")) == 2
         assert len(_calls(m, "/device/list")) == 2
 
 
-async def test_credentials_rejected_after_invalidated_session_raise_auth_error() -> (
-    None
-):
+async def test_rejected_credentials_on_retry_raise_auth_error() -> None:
     with aioresponses() as m:
         _mock_sign_in(m)
         m.post(

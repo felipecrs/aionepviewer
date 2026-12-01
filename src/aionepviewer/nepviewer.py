@@ -90,7 +90,8 @@ class NepViewer:
         client invalidates our token.  When a token that was already in use
         is rejected, sign in again and retry the request once. Rejected
         credentials raise :class:`NepAuthError`; a token rejected right after
-        signing in raises :class:`NepSessionError`.
+        signing in raises :class:`NepSessionError`.  With ``reauthenticate``
+        false, a rejected token raises :class:`NepAuthError` instead.
         """
         retry = reauthenticate and self._auth.is_token_valid
         while True:

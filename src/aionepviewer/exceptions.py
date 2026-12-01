@@ -8,7 +8,11 @@ class NepError(Exception):
 
 
 class NepAuthError(NepError):
-    """Raised when authentication fails or the token is invalid/expired."""
+    """Raised when the credentials are rejected.
+
+    Also raised when a request that must not sign in again, such as
+    logging out, is rejected.
+    """
 
 
 class NepSessionError(NepError):
