@@ -133,6 +133,89 @@ async def test_get_site_modules() -> None:
         assert modules_data.devices[0].modules[0].now == 400
 
 
+def _modules_page(devices: dict[str, list[str]], is_all: bool) -> dict[str, Any]:
+    return {
+        "code": 200,
+        "msg": "Success",
+        "data": {
+            "list": [
+                {"sn": sn, "modules": [{"plcSN": plc_sn} for plc_sn in plc_sns]}
+                for sn, plc_sns in devices.items()
+            ],
+            "total_plc": sum(map(len, devices.values())),
+            "is_all": is_all,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    ("pages", "requested_pages", "expected"),
+    [
+        pytest.param(
+            [({"A1": ["P1", "P2"]}, True)],
+            [0],
+            {"A1": ["P1", "P2"]},
+            id="one_page",
+        ),
+        pytest.param(
+            [({"A1": ["P1"]}, False), ({"B1": ["P2"]}, False), ({}, False)],
+            [0, 1, 2],
+            {"A1": ["P1"], "B1": ["P2"]},
+            id="ends_with_empty_page",
+        ),
+        pytest.param(
+            [({"a1": ["P1"]}, False), ({"A1": ["P2"], "B1": ["P3"]}, True)],
+            [0, 1],
+            {"A1": ["P1", "P2"], "B1": ["P3"]},
+            id="device_across_pages",
+        ),
+        pytest.param(
+            [({"A1": ["P1"]}, False), ({"A1": ["P1"]}, False)],
+            [0, 1],
+            {"A1": ["P1"]},
+            id="page_ignored",
+        ),
+    ],
+)
+async def test_get_site_modules_pages(
+    pages: list[tuple[dict[str, list[str]], bool]],
+    requested_pages: list[int],
+    expected: dict[str, list[str]],
+) -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        for devices, is_all in pages:
+            m.post(f"{BASE}/site/modules", payload=_modules_page(devices, is_all))
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            modules_data = await client.get_site_modules("US_TEST_SITE")
+
+        calls = _calls(m, "/site/modules")
+
+    assert [json.loads(c.kwargs["data"])["page"] for c in calls] == requested_pages
+    assert modules_data.is_all
+    assert {
+        device.sn: [module.plc_sn for module in device.modules]
+        for device in modules_data.devices
+    } == expected
+
+
+async def test_get_site_modules_single_page() -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/site/modules", payload=_modules_page({}, False))
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            modules_data = await client.get_site_modules("US_TEST_SITE", page=1)
+
+        (call,) = _calls(m, "/site/modules")
+
+    assert json.loads(call.kwargs["data"]) == {"sid": "US_TEST_SITE", "page": 1}
+    assert not modules_data.is_all
+
+
 @pytest.mark.parametrize("code", [401, 202, 203, 204, 258])
 async def test_auth_error(code: int) -> None:
     """Rejected credentials must not be retried: the backend locks the account."""

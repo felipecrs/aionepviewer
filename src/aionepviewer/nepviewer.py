@@ -413,7 +413,9 @@ class NepViewer:
         data = await self._request("POST", "/site/overview", json_body={"sid": sid})
         return SiteOverview(data)
 
-    async def get_site_modules(self, sid: str, page: int = 0) -> SiteModulesData:
+    async def get_site_modules(
+        self, sid: str, page: int | None = None
+    ) -> SiteModulesData:
         """Get module-level (per-panel) data for a site.
 
         This returns individual microinverter module data grouped by device.
@@ -423,12 +425,39 @@ class NepViewer:
         sid:
             Site ID.
         page:
-            Module page number (for sites with many modules).
+            Module page number, starting at 0. By default, every page is
+            fetched and the modules of each device are merged.
         """
-        data = await self._request(
-            "POST", "/site/modules", json_body={"sid": sid, "page": page}
+        if page is not None:
+            data = await self._request(
+                "POST", "/site/modules", json_body={"sid": sid, "page": page}
+            )
+            return SiteModulesData(data)
+
+        # A page past the end has an empty list. Also stop when a page adds no
+        # new module, in case the API ignores the page number.
+        first = result = await self.get_site_modules(sid, 0)
+        devices: dict[str, dict[str, Any]] = {}
+        seen: set[str] = set()
+        page = 0
+        while True:
+            new = False
+            for device in result.devices:
+                merged = devices.setdefault(
+                    device.sn, {**device.raw_data, "modules": []}
+                )
+                for module in device.modules:
+                    if module.plc_sn not in seen:
+                        seen.add(module.plc_sn)
+                        merged["modules"].append(module.raw_data)
+                        new = True
+            if result.is_all or not new:
+                break
+            page += 1
+            result = await self.get_site_modules(sid, page)
+        return SiteModulesData(
+            {**first.raw_data, "list": list(devices.values()), "is_all": True}
         )
-        return SiteModulesData(data)
 
     async def get_site_weather(self, sid: str) -> Weather:
         """Get the 7-day weather forecast for a site."""
