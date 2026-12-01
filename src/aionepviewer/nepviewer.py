@@ -434,29 +434,36 @@ class NepViewer:
             )
             return SiteModulesData(data)
 
-        # A page past the end has an empty list. Also stop when a page adds no
-        # new module, in case the API ignores the page number.
         first = result = await self.get_site_modules(sid, 0)
+        if first.is_all:
+            return first
+        # A page past the end has an empty list. Also stop when a page adds
+        # nothing new, in case the API ignores the page number.
         devices: dict[str, dict[str, Any]] = {}
-        seen: set[str] = set()
+        seen: set[tuple[str, str]] = set()
         page = 0
         while True:
             new = False
             for device in result.devices:
-                merged = devices.setdefault(
-                    device.sn, {**device.raw_data, "modules": []}
-                )
+                if device.sn not in devices:
+                    devices[device.sn] = {**device.raw_data, "modules": []}
+                    new = True
                 for module in device.modules:
-                    if module.plc_sn not in seen:
-                        seen.add(module.plc_sn)
-                        merged["modules"].append(module.raw_data)
+                    if (device.sn, module.plc_sn) not in seen:
+                        seen.add((device.sn, module.plc_sn))
+                        devices[device.sn]["modules"].append(module.raw_data)
                         new = True
             if result.is_all or not new:
                 break
             page += 1
             result = await self.get_site_modules(sid, page)
         return SiteModulesData(
-            {**first.raw_data, "list": list(devices.values()), "is_all": True}
+            {
+                **first.raw_data,
+                "list": list(devices.values()),
+                "total_plc": len(seen),
+                "is_all": True,
+            }
         )
 
     async def get_site_weather(self, sid: str) -> Weather:

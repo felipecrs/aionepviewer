@@ -175,6 +175,18 @@ def _modules_page(devices: dict[str, list[str]], is_all: bool) -> dict[str, Any]
             {"A1": ["P1"]},
             id="page_ignored",
         ),
+        pytest.param(
+            [({"A1": ["P1"]}, False), ({"B1": ["P1"]}, True)],
+            [0, 1],
+            {"A1": ["P1"], "B1": ["P1"]},
+            id="same_module_id_on_two_devices",
+        ),
+        pytest.param(
+            [({"A1": []}, False), ({"B1": ["P1"]}, True)],
+            [0, 1],
+            {"A1": [], "B1": ["P1"]},
+            id="device_without_modules",
+        ),
     ],
 )
 async def test_get_site_modules_pages(
@@ -195,6 +207,7 @@ async def test_get_site_modules_pages(
 
     assert [json.loads(c.kwargs["data"])["page"] for c in calls] == requested_pages
     assert modules_data.is_all
+    assert modules_data.total_plc == sum(map(len, expected.values()))
     assert {
         device.sn: [module.plc_sn for module in device.modules]
         for device in modules_data.devices
