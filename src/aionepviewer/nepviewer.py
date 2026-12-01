@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import aiohttp
@@ -413,7 +414,9 @@ class NepViewer:
         data = await self._request("POST", "/site/overview", json_body={"sid": sid})
         return SiteOverview(data)
 
-    async def get_site_modules(self, sid: str, page: int = 0) -> SiteModulesData:
+    async def get_site_modules(
+        self, sid: str, page: int | None = None
+    ) -> SiteModulesData:
         """Get module-level (per-panel) data for a site.
 
         This returns individual microinverter module data grouped by device.
@@ -423,12 +426,43 @@ class NepViewer:
         sid:
             Site ID.
         page:
-            Module page number (for sites with many modules).
+            Module page number, starting at 0. By default, every page is
+            fetched and the modules of each device are merged.
         """
-        data = await self._request(
-            "POST", "/site/modules", json_body={"sid": sid, "page": page}
+        if page is not None:
+            data = await self._request(
+                "POST", "/site/modules", json_body={"sid": sid, "page": page}
+            )
+            return SiteModulesData(data)
+
+        first = result = await self.get_site_modules(sid, 0)
+        if first.is_all:
+            return first
+        devices: dict[str, dict[str, Any]] = {}
+        seen: set[tuple[str, str]] = set()
+        for next_page in itertools.count(1):
+            before = len(devices) + len(seen)
+            for device in result.devices:
+                merged = devices.setdefault(
+                    device.sn, {**device.raw_data, "modules": []}
+                )
+                for module in device.modules:
+                    if (device.sn, module.plc_sn) not in seen:
+                        seen.add((device.sn, module.plc_sn))
+                        merged["modules"].append(module.raw_data)
+            # Stop on a page that adds nothing: past the end it's empty, and an
+            # API that ignores the page number repeats itself.
+            if result.is_all or len(devices) + len(seen) == before:
+                break
+            result = await self.get_site_modules(sid, next_page)
+        return SiteModulesData(
+            {
+                **first.raw_data,
+                "list": list(devices.values()),
+                "total_plc": len(seen),
+                "is_all": True,
+            }
         )
-        return SiteModulesData(data)
 
     async def get_site_weather(self, sid: str) -> Weather:
         """Get the 7-day weather forecast for a site."""
