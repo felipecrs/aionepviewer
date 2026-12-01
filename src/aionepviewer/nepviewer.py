@@ -9,7 +9,7 @@ import aiohttp
 
 from .auth import NepAuth, read_response
 from .const import DEFAULT_HOST
-from .exceptions import NepAuthError
+from .exceptions import NepAuthError, NepSessionError
 from .models.auth import AccountInfo, AuthData
 from .models.chart import ChartData, ChartType, DateStatistics, DateStatisticsType
 from .models.device import (
@@ -88,8 +88,10 @@ class NepViewer:
 
         The API allows one session per account, so signing in from another
         client invalidates our token.  When a token that was already in use
-        is rejected, sign in again and retry the request once, so callers
-        only see :class:`NepAuthError` when signing in again does not help.
+        is rejected, sign in again and retry the request once. Rejected
+        credentials raise :class:`NepAuthError`; a token rejected right after
+        signing in raises :class:`NepSessionError`.  With ``reauthenticate``
+        false, a rejected token raises :class:`NepAuthError` instead.
         """
         retry = reauthenticate and self._auth.is_token_valid
         while True:
@@ -97,11 +99,16 @@ class NepViewer:
             resp = await self._auth.request(method, path, json_body=json_body)
             try:
                 return await read_response(resp)
-            except NepAuthError:
+            except NepAuthError as err:
                 self._auth.clear_token(token)
-                if not retry:
-                    raise
-                retry = False
+                if retry:
+                    retry = False
+                    continue
+                if reauthenticate:
+                    raise NepSessionError(
+                        "The server rejected a token it has just issued"
+                    ) from err
+                raise
 
     # ------------------------------------------------------------------
     # Authentication

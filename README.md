@@ -8,7 +8,7 @@ Built for [Home Assistant](https://www.home-assistant.io/) integrations, followi
 
 The NEP API allows only one active session per account. Logging in from a second device or client invalidates earlier sessions, and subsequent requests return HTTP 401 or API code 223 ("Please log out and log in again").
 
-Do not use the same account simultaneously from the web portal, mobile app, and this library. If a session that was working is invalidated, the library signs in again and retries the request once, which in turn ends the other client's session. It raises `NepAuthError` only when the credentials are rejected or the retried request is rejected too. Rejected credentials raise `NepAuthError` right away and are never retried, because the backend locks the account after repeated failed sign-ins.
+Do not use the same account simultaneously from the web portal, mobile app, and this library. If a session that was working is invalidated, the library signs in again and retries the request once, which in turn ends the other client's session. If the retried request is rejected too, most likely because the other client signed in again meanwhile, it raises `NepSessionError`, and a later request can succeed. Rejected credentials raise `NepAuthError` right away and are never retried, because the backend locks the account after repeated failed sign-ins. `logout()` never signs in again, so a rejected token raises `NepAuthError` there.
 
 ## Data caveats
 
@@ -146,13 +146,14 @@ Main client class.
 
 ### Exceptions
 
-| Exception            | Description                                                   |
-| -------------------- | ------------------------------------------------------------- |
-| `NepError`           | Base exception                                                |
-| `NepAuthError`       | Authentication failure (invalid credentials or expired token) |
-| `NepConnectionError` | Network connectivity issue                                    |
-| `NepTimeoutError`    | Request timed out                                             |
-| `NepApiError`        | API returned a non-200 code (has `.code` and `.message`)      |
+| Exception            | Description                                               |
+| -------------------- | --------------------------------------------------------- |
+| `NepError`           | Base exception                                            |
+| `NepAuthError`       | Credentials rejected, or token rejected during `logout()` |
+| `NepSessionError`    | Server rejected a token it just issued (another sign-in)  |
+| `NepConnectionError` | Network connectivity issue                                |
+| `NepTimeoutError`    | Request timed out                                         |
+| `NepApiError`        | API returned a non-200 code (has `.code` and `.message`)  |
 
 ## CLI
 
