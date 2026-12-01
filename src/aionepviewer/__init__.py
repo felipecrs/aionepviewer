@@ -7,6 +7,7 @@ from .exceptions import (
     NepAuthError,
     NepConnectionError,
     NepError,
+    NepSessionError,
     NepTimeoutError,
 )
 from .models.alert import AlertInfo, DeviceStatus
@@ -58,6 +59,7 @@ __all__ = [
     "NepError",
     "NepAuthError",
     "NepConnectionError",
+    "NepSessionError",
     "NepApiError",
     "NepTimeoutError",
     # Enums

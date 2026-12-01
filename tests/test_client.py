@@ -22,6 +22,7 @@ from aionepviewer.exceptions import (
     NepApiError,
     NepAuthError,
     NepConnectionError,
+    NepSessionError,
     NepTimeoutError,
 )
 
@@ -396,15 +397,15 @@ async def test_set_report_settings() -> None:
 
 
 @pytest.mark.asyncio
-async def test_http_401_raises_auth_error() -> None:
-    """HTTP-level 401 (empty body, e.g. session invalidated) raises NepAuthError."""
+async def test_http_401_raises_session_error() -> None:
+    """HTTP-level 401 for a token just issued raises NepSessionError."""
     with aioresponses() as m:
         _mock_sign_in(m)
         m.post(f"{BASE}/device/list", status=401, body="")
 
         async with ClientSession() as session:
             client = NepViewer(session, "test@example.com", "password")
-            with pytest.raises(NepAuthError, match="HTTP 401"):
+            with pytest.raises(NepSessionError):
                 await client.get_devices()
             assert client._auth.token is None
 
@@ -452,12 +453,32 @@ async def test_rejected_again_after_signing_in_raises() -> None:
         async with ClientSession() as session:
             client = NepViewer(session, "test@example.com", "password")
             await client.authenticate()
-            with pytest.raises(NepAuthError):
+            with pytest.raises(NepSessionError):
                 await client.get_devices()
             assert client._auth.token is None
 
         assert len(_calls(m, "/sign-in")) == 2
         assert len(_calls(m, "/device/list")) == 2
+
+
+async def test_credentials_rejected_after_invalidated_session_raise_auth_error() -> (
+    None
+):
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(
+            f"{BASE}/sign-in",
+            payload={"code": 202, "msg": "Invalid credentials", "data": {}},
+        )
+        m.post(f"{BASE}/device/list", status=401, body="")
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            await client.authenticate()
+            with pytest.raises(NepAuthError):
+                await client.get_devices()
+
+        assert len(_calls(m, "/sign-in")) == 2
 
 
 async def test_logout_with_invalidated_session_does_not_sign_in_again() -> None:
