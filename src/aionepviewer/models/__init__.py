@@ -9,6 +9,7 @@ from .device import (
     DeviceOverviewItem,
     DeviceStatisticsOverview,
     DeviceWifiOta,
+    ParameterReading,
     PowerParameter,
 )
 from .energy import EnergyFlow, EnergySource, EnvironmentalBenefit, ProductionStatistics
@@ -55,6 +56,7 @@ __all__ = [
     "DeviceStatisticsOverview",
     "DeviceOverviewItem",
     "DeviceWifiOta",
+    "ParameterReading",
     "PowerParameter",
     # Site
     "Site",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from typing import Any
 
@@ -376,6 +377,15 @@ class PowerParameter:
     @property
     def unit(self) -> str:
         return self.raw_data["unit"]
+
+
+@dataclass(frozen=True, slots=True)
+class ParameterReading:
+    """The last value a device reported for a power parameter."""
+
+    value: float
+    unit: str
+    time: datetime
 
 
 class DeviceOverviewItem:

@@ -14,6 +14,7 @@ Do not use the same account simultaneously from the web portal, mobile app, and 
 
 - Current power (`now`) is the last value a device reported. The API keeps returning it while the device is not reporting, which happens with weak Wi-Fi and every night after the inverters shut down, until the daily values reset at midnight. Check `DeviceStatisticsOverview.last_update_datetime()` to tell fresh values from stale ones.
 - Per-module lifetime energy (`Module.total_power`) is not a meter reading. The API splits the device's lifetime energy across its modules in proportion to each module's share of today's energy, so the value rises and falls during the day. Use the device's lifetime energy for totals that only increase.
+- AC voltage, AC frequency, and temperature have no current value in the API. `get_device_parameter_readings()` returns the last point of a day's chart, which stays the same after the device stops reporting, so check `ParameterReading.time`. Today's chart is empty after midnight until the device reports again.
 
 ## Features
 
@@ -117,15 +118,16 @@ Main client class.
 
 #### Devices
 
-| Method                                             | Description                                                         |
-| -------------------------------------------------- | ------------------------------------------------------------------- |
-| `get_devices(...)`                                 | List all devices with status and power                              |
-| `get_device_detail(sid, sn)`                       | Full device info                                                    |
-| `get_device_statistics_overview(sn)`               | Production, benefit, energy flow, alerts                            |
-| `get_device_power_parameters(sn)`                  | Available parameters (voltage, frequency, temperature, per-channel) |
-| `get_device_statistics_chart(sn, chart_type, ...)` | Chart data                                                          |
-| `get_device_date_statistics(sn, stat_type, date)`  | Power/consumption/economic for a period                             |
-| `get_device_playback(sn, start, end)`              | 5-min interval data with per-module breakdown                       |
+| Method                                                          | Description                                                         |
+| --------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `get_devices(...)`                                              | List all devices with status and power                              |
+| `get_device_detail(sid, sn)`                                    | Full device info                                                    |
+| `get_device_statistics_overview(sn)`                            | Production, benefit, energy flow, alerts                            |
+| `get_device_power_parameters(sn)`                               | Available parameters (voltage, frequency, temperature, per-channel) |
+| `get_device_parameter_readings(sn, parameters, day, time_zone)` | Last value, unit, and time of each parameter on a day               |
+| `get_device_statistics_chart(sn, chart_type, ...)`              | Chart data                                                          |
+| `get_device_date_statistics(sn, stat_type, date)`               | Power/consumption/economic for a period                             |
+| `get_device_playback(sn, start, end)`                           | 5-min interval data with per-module breakdown                       |
 
 #### Report settings
 
