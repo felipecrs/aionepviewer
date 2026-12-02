@@ -133,8 +133,21 @@ def _list_page(
         ),
         pytest.param([(["A", "B"], 3), (None, 3)], ["A", "B"], id="null_page"),
         pytest.param([(None, 0)], [], id="empty"),
-        pytest.param([(["A", "B"], "missing")], ["A", "B"], id="no_total"),
-        pytest.param([(["A", "B"], None)], ["A", "B"], id="null_total"),
+        pytest.param(
+            [(["A", "B"], "missing"), (["C"], "missing"), (None, "missing")],
+            ["A", "B", "C"],
+            id="no_total",
+        ),
+        pytest.param(
+            [(["A", "B"], None), (["C"], None), ([], None)],
+            ["A", "B", "C"],
+            id="null_total",
+        ),
+        pytest.param(
+            [(["A", "B"], "missing"), (["A", "B"], "missing")],
+            ["A", "B"],
+            id="no_total_page_ignored",
+        ),
         pytest.param([(["A", "B"], 6), (["A", "B"], 6)], ["A", "B"], id="page_ignored"),
         pytest.param(
             [(["A", "B"], 5), (["B", "C"], 5), (["D", "E"], 5)],
