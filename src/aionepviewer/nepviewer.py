@@ -10,7 +10,7 @@ import aiohttp
 
 from .auth import NepAuth, read_response
 from .const import DEFAULT_HOST
-from .exceptions import NepAuthError, NepSessionError
+from .exceptions import NepApiError, NepAuthError, NepSessionError
 from .models.auth import AccountInfo, AuthData
 from .models.chart import ChartData, ChartType, DateStatistics, DateStatisticsType
 from .models.device import (
@@ -367,21 +367,24 @@ class NepViewer:
         )
         units = {parameter.name: parameter.unit for parameter in parameters}
         readings: dict[str, ParameterReading] = {}
-        for series in chart.series:
-            points = [
-                (label, value)
-                for label, value in zip(chart.x_axis_data, series.data)
-                if isinstance(value, int | float)
-            ]
-            if points:
-                label, value = points[-1]
-                readings[series.name] = ParameterReading(
-                    value=value,
-                    unit=units.get(series.name, ""),
-                    time=datetime.combine(
-                        day, datetime.strptime(label, "%H:%M").time(), time_zone
-                    ),
-                )
+        try:
+            for series in chart.series:
+                points = [
+                    (label, value)
+                    for label, value in zip(chart.x_axis_data, series.data, strict=True)
+                    if isinstance(value, int | float)
+                ]
+                if points:
+                    label, value = points[-1]
+                    readings[series.name] = ParameterReading(
+                        value=value,
+                        unit=units.get(series.name, ""),
+                        time=datetime.combine(
+                            day, datetime.strptime(label, "%H:%M").time(), time_zone
+                        ),
+                    )
+        except ValueError as err:
+            raise NepApiError(200, f"Unexpected chart: {chart.raw_data!r}") from err
         return readings
 
     async def get_device_date_statistics(

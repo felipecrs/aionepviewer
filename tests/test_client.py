@@ -6,7 +6,7 @@ import asyncio
 import copy
 import hashlib
 import json
-from datetime import UTC, date, datetime
+from datetime import date, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 from zoneinfo import ZoneInfo
@@ -346,7 +346,7 @@ DAY = date(2026, 12, 2)
 SAO_PAULO = ZoneInfo("America/Sao_Paulo")
 
 
-def _chart(x_axis: list[str], series: dict[str, tuple[str, list[Any]]]) -> Any:
+def _chart(x_axis: list[str], series: dict[str, list[Any]]) -> Any:
     return {
         "code": 200,
         "msg": "Success",
@@ -354,8 +354,8 @@ def _chart(x_axis: list[str], series: dict[str, tuple[str, list[Any]]]) -> Any:
             "legend": list(series),
             "xAxisData": x_axis,
             "series": [
-                {"name": name, "unit": unit, "stack": "", "data": data}
-                for name, (unit, data) in series.items()
+                {"name": name, "unit": "", "stack": "", "data": data}
+                for name, data in series.items()
             ],
             "weatherSeries": [],
         },
@@ -367,10 +367,10 @@ async def test_get_device_parameter_readings() -> None:
     chart = _chart(
         ["05:00", "18:28", "18:33"],
         {
-            "Production": ("", [None, None, None]),
-            "AC Voltage": ("", [243, 236, 240]),
-            "AC Frequency": ("", [60.1, 60, "-"]),
-            "Temperature": ("", [21, 29, 28]),
+            "Production": [None, None, None],
+            "AC Voltage": [243, 236, 240],
+            "AC Frequency": [60.1, 60, "-"],
+            "Temperature": [21, 29, 28],
         },
     )
     with aioresponses() as m:
@@ -404,7 +404,29 @@ async def test_get_device_parameter_readings() -> None:
             value=28, unit="°C", time=datetime(2026, 12, 2, 18, 33, tzinfo=SAO_PAULO)
         ),
     }
-    assert readings["AC Voltage"].time == datetime(2026, 12, 2, 21, 33, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("x_axis", "data"),
+    [(["24:00"], [240]), (["18:28", "18:33"], [240])],
+    ids=["bad_time", "missing_time"],
+)
+async def test_get_device_parameter_readings_unexpected_chart(
+    x_axis: list[str], data: list[Any]
+) -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(
+            f"{BASE}/device/statistics/echarts",
+            payload=_chart(x_axis, {"AC Voltage": data}),
+        )
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            with pytest.raises(NepApiError):
+                await client.get_device_parameter_readings(
+                    "AABB1122", PARAMETERS, DAY, SAO_PAULO
+                )
 
 
 async def test_get_device_parameter_readings_before_first_report() -> None:
