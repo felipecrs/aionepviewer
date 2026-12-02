@@ -363,14 +363,14 @@ def _chart(x_axis: list[str], series: dict[str, tuple[str, list[Any]]]) -> Any:
 
 
 async def test_get_device_parameter_readings() -> None:
-    # The API leaves out the units, except for the temperature
+    """The chart has no units, so they come from the parameters."""
     chart = _chart(
         ["05:00", "18:28", "18:33"],
         {
             "Production": ("", [None, None, None]),
             "AC Voltage": ("", [243, 236, 240]),
-            "AC Frequency": ("", [60.1, 60, None]),
-            "Temperature": ("°F", [70, 84, 83]),
+            "AC Frequency": ("", [60.1, 60, "-"]),
+            "Temperature": ("", [21, 29, 28]),
         },
     )
     with aioresponses() as m:
@@ -401,7 +401,7 @@ async def test_get_device_parameter_readings() -> None:
             value=60, unit="Hz", time=datetime(2026, 12, 2, 18, 28, tzinfo=SAO_PAULO)
         ),
         "Temperature": ParameterReading(
-            value=83, unit="°F", time=datetime(2026, 12, 2, 18, 33, tzinfo=SAO_PAULO)
+            value=28, unit="°C", time=datetime(2026, 12, 2, 18, 33, tzinfo=SAO_PAULO)
         ),
     }
     assert readings["AC Voltage"].time == datetime(2026, 12, 2, 21, 33, tzinfo=UTC)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import itertools
-from datetime import date, datetime, time, tzinfo
+from datetime import date, datetime, tzinfo
 from typing import Any
 
 import aiohttp
@@ -344,7 +344,7 @@ class NepViewer:
             Device serial number.
         parameters:
             The parameters to read, from :meth:`get_device_power_parameters`.
-            Their units fill in for the ones the chart leaves out.
+            The units come from them, as the chart has none.
         day:
             The day in the time zone of the site, usually today.
         time_zone:
@@ -362,7 +362,7 @@ class NepViewer:
         chart = await self.get_device_statistics_chart(
             sn,
             ChartType.DAY,
-            date=day.isoformat(),
+            date=f"{day:%Y-%m-%d}",
             lines=[parameter.name for parameter in parameters],
         )
         units = {parameter.name: parameter.unit for parameter in parameters}
@@ -371,14 +371,16 @@ class NepViewer:
             points = [
                 (label, value)
                 for label, value in zip(chart.x_axis_data, series.data)
-                if value is not None
+                if isinstance(value, int | float)
             ]
             if points:
                 label, value = points[-1]
                 readings[series.name] = ParameterReading(
                     value=value,
-                    unit=series.unit or units.get(series.name, ""),
-                    time=datetime.combine(day, time.fromisoformat(label), time_zone),
+                    unit=units.get(series.name, ""),
+                    time=datetime.combine(
+                        day, datetime.strptime(label, "%H:%M").time(), time_zone
+                    ),
                 )
         return readings
 

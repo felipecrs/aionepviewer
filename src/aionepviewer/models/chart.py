@@ -41,10 +41,6 @@ class ChartSeries:
     def stack(self) -> str:
         return self.raw_data.get("stack", "")
 
-    @property
-    def unit(self) -> str:
-        return self.raw_data.get("unit", "")
-
 
 class ChartData:
     """Chart data from statistics/echarts endpoints."""
