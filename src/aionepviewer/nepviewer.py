@@ -110,6 +110,42 @@ class NepViewer:
                     ) from err
                 raise
 
+    async def _get_list(
+        self,
+        path: str,
+        key: str,
+        filters: dict[str, str],
+        page_size: int,
+        page_num: int | None,
+    ) -> list[dict[str, Any]]:
+        """Get one page of a paged list, or every page if page_num is None."""
+        items: dict[Any, dict[str, Any]] = {}
+        for num in itertools.count() if page_num is None else [page_num]:
+            data = await self._request(
+                "POST",
+                path,
+                json_body={
+                    "page": {"size": page_size, "num": num},
+                    "filters": filters,
+                    "sort": [],
+                },
+            )
+            # Stop on a page that adds nothing: past the end it's empty or null,
+            # and an API that ignores the page number repeats itself. Items are
+            # kept by ID, as one added meanwhile shifts the rest a page later.
+            new = {
+                item.get(key): item
+                for item in data.get("list") or []
+                if item.get(key) not in items
+            }
+            if not new:
+                break
+            items |= new
+            # Without a total, stop after one page instead of risking a loop.
+            if len(items) >= (data.get("total") or 0):
+                break
+        return list(items.values())
+
     # ------------------------------------------------------------------
     # Authentication
     # ------------------------------------------------------------------
@@ -162,7 +198,7 @@ class NepViewer:
         self,
         *,
         page_size: int = 100,
-        page_num: int = 0,
+        page_num: int | None = None,
         keywords: str = "",
         sn: str = "",
         site_name: str = "",
@@ -173,9 +209,9 @@ class NepViewer:
         Parameters
         ----------
         page_size:
-            Number of results per page.
+            Number of results per request.
         page_num:
-            Page number (0-indexed).
+            Page number, starting at 0. By default, every page is fetched.
         keywords:
             Search keywords filter.
         sn:
@@ -190,24 +226,20 @@ class NepViewer:
         list[Device]
             The list of devices.
         """
-        body: dict[str, Any] = {
-            "page": {"size": page_size, "num": page_num},
-            "filters": {
-                "keywords": keywords,
-                "sn": sn,
-                "site_name": site_name,
-                "user_email": "",
-                "installer_email": "",
-                "is_commission": "",
-                "model": "null",
-                "country_code": "",
-                "street": "",
-                "status": status,
-            },
-            "sort": [],
+        filters = {
+            "keywords": keywords,
+            "sn": sn,
+            "site_name": site_name,
+            "user_email": "",
+            "installer_email": "",
+            "is_commission": "",
+            "model": "null",
+            "country_code": "",
+            "street": "",
+            "status": status,
         }
-        data = await self._request("POST", "/device/list", json_body=body)
-        return [Device(d) for d in data.get("list", [])]
+        items = await self._get_list("/device/list", "sn", filters, page_size, page_num)
+        return [Device(d) for d in items]
 
     # ------------------------------------------------------------------
     # Device Detail & Statistics
@@ -359,7 +391,7 @@ class NepViewer:
         self,
         *,
         page_size: int = 100,
-        page_num: int = 0,
+        page_num: int | None = None,
         keywords: str = "",
         site_name: str = "",
     ) -> list[Site]:
@@ -368,9 +400,9 @@ class NepViewer:
         Parameters
         ----------
         page_size:
-            Number of results per page.
+            Number of results per request.
         page_num:
-            Page number (0-indexed).
+            Page number, starting at 0. By default, every page is fetched.
         keywords:
             Search keywords filter.
         site_name:
@@ -381,22 +413,20 @@ class NepViewer:
         list[Site]
             The list of sites.
         """
-        body: dict[str, Any] = {
-            "page": {"size": page_size, "num": page_num},
-            "filters": {
-                "keywords": keywords,
-                "site_name": site_name,
-                "user_email": "",
-                "installer_email": "",
-                "country_code": "",
-                "created_start_date": "",
-                "created_end_date": "",
-                "street": "",
-            },
-            "sort": [],
+        filters = {
+            "keywords": keywords,
+            "site_name": site_name,
+            "user_email": "",
+            "installer_email": "",
+            "country_code": "",
+            "created_start_date": "",
+            "created_end_date": "",
+            "street": "",
         }
-        data = await self._request("POST", "/site/listWithSN", json_body=body)
-        return [Site(s) for s in data.get("list", [])]
+        items = await self._get_list(
+            "/site/listWithSN", "sid", filters, page_size, page_num
+        )
+        return [Site(s) for s in items]
 
     # ------------------------------------------------------------------
     # Site Detail & Overview

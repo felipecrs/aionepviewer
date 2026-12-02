@@ -100,6 +100,91 @@ async def test_get_sites() -> None:
         assert len(sites[0].devices) == 1
 
 
+LISTS = [
+    pytest.param("get_sites", "/site/listWithSN", "sid", id="sites"),
+    pytest.param("get_devices", "/device/list", "sn", id="devices"),
+]
+
+
+def _list_page(
+    key: str, ids: list[str] | None, total: int | str | None, now: int = 0
+) -> dict[str, Any]:
+    # A live field, so that an item repeated on another page isn't identical
+    items = None if ids is None else [{key: i, "now": now} for i in ids]
+    data: dict[str, Any] = {"list": items}
+    if total != "missing":
+        data["total"] = total
+    return {"code": 200, "msg": "Success", "data": data}
+
+
+@pytest.mark.parametrize(("method", "path", "key"), LISTS)
+@pytest.mark.parametrize(
+    ("pages", "expected"),
+    [
+        pytest.param([(["A"], 1)], ["A"], id="one_page"),
+        pytest.param(
+            [(["A", "B"], 4), (["C", "D"], 4)], ["A", "B", "C", "D"], id="total"
+        ),
+        pytest.param(
+            [(["A"], 3), (["B"], 3), (["C"], 3)], ["A", "B", "C"], id="capped_page"
+        ),
+        pytest.param(
+            [(["A", "B"], 5), (["C"], 5), ([], 5)], ["A", "B", "C"], id="total_too_high"
+        ),
+        pytest.param([(["A", "B"], 3), (None, 3)], ["A", "B"], id="null_page"),
+        pytest.param([(None, 0)], [], id="empty"),
+        pytest.param([(["A", "B"], "missing")], ["A", "B"], id="no_total"),
+        pytest.param([(["A", "B"], None)], ["A", "B"], id="null_total"),
+        pytest.param([(["A", "B"], 6), (["A", "B"], 6)], ["A", "B"], id="page_ignored"),
+        pytest.param(
+            [(["A", "B"], 5), (["B", "C"], 5), (["D", "E"], 5)],
+            ["A", "B", "C", "D", "E"],
+            id="page_shifted",
+        ),
+    ],
+)
+async def test_get_list_pages(
+    method: str,
+    path: str,
+    key: str,
+    pages: list[tuple[list[str] | None, int | str | None]],
+    expected: list[str],
+) -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        for num, (ids, total) in enumerate(pages):
+            m.post(f"{BASE}{path}", payload=_list_page(key, ids, total, num))
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            items = await getattr(client, method)(page_size=2)
+
+        calls = _calls(m, path)
+
+    assert [json.loads(c.kwargs["data"])["page"] for c in calls] == [
+        {"size": 2, "num": num} for num in range(len(pages))
+    ]
+    assert [getattr(item, key) for item in items] == expected
+
+
+@pytest.mark.parametrize(("method", "path", "key"), LISTS)
+async def test_get_list_single_page(method: str, path: str, key: str) -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}{path}", payload=_list_page(key, ["C", "D"], 6))
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            items = await getattr(client, method)(page_size=2, page_num=1)
+
+        (call,) = _calls(m, path)
+
+    body = json.loads(call.kwargs["data"])
+    assert body["page"] == {"size": 2, "num": 1}
+    assert body["sort"] == []
+    assert [getattr(item, key) for item in items] == ["C", "D"]
+
+
 @pytest.mark.asyncio
 async def test_get_site_overview() -> None:
     with aioresponses() as m:
