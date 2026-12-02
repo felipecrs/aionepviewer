@@ -113,13 +113,13 @@ class NepViewer:
     async def _get_list(
         self,
         path: str,
+        key: str,
         filters: dict[str, str],
         page_size: int,
         page_num: int | None,
     ) -> list[dict[str, Any]]:
         """Get one page of a paged list, or every page if page_num is None."""
-        items: list[dict[str, Any]] = []
-        previous: list[dict[str, Any]] = []
+        items: dict[Any, dict[str, Any]] = {}
         for num in itertools.count() if page_num is None else [page_num]:
             data = await self._request(
                 "POST",
@@ -130,17 +130,21 @@ class NepViewer:
                     "sort": [],
                 },
             )
-            page = data.get("list")
-            # Past the last page, the list is empty or null. An API that ignores
-            # the page number repeats itself.
-            if not page or page == previous:
+            # Stop on a page that adds nothing: past the end it's empty or null,
+            # and an API that ignores the page number repeats itself. Items are
+            # kept by ID, as one added meanwhile shifts the rest a page later.
+            new = {
+                item.get(key): item
+                for item in data.get("list") or []
+                if item.get(key) not in items
+            }
+            if not new:
                 break
-            items += page
-            previous = page
+            items |= new
             # Without a total, stop after one page instead of risking a loop.
             if len(items) >= (data.get("total") or 0):
                 break
-        return items
+        return list(items.values())
 
     # ------------------------------------------------------------------
     # Authentication
@@ -234,7 +238,7 @@ class NepViewer:
             "street": "",
             "status": status,
         }
-        items = await self._get_list("/device/list", filters, page_size, page_num)
+        items = await self._get_list("/device/list", "sn", filters, page_size, page_num)
         return [Device(d) for d in items]
 
     # ------------------------------------------------------------------
@@ -419,7 +423,9 @@ class NepViewer:
             "created_end_date": "",
             "street": "",
         }
-        items = await self._get_list("/site/listWithSN", filters, page_size, page_num)
+        items = await self._get_list(
+            "/site/listWithSN", "sid", filters, page_size, page_num
+        )
         return [Site(s) for s in items]
 
     # ------------------------------------------------------------------

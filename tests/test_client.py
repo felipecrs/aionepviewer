@@ -106,9 +106,13 @@ LISTS = [
 ]
 
 
-def _list_page(key: str, ids: list[str] | None, total: int | None) -> dict[str, Any]:
-    data: dict[str, Any] = {"list": None if ids is None else [{key: i} for i in ids]}
-    if total is not None:
+def _list_page(
+    key: str, ids: list[str] | None, total: int | str | None, now: int = 0
+) -> dict[str, Any]:
+    # A live field, so that an item repeated on another page isn't identical
+    items = None if ids is None else [{key: i, "now": now} for i in ids]
+    data: dict[str, Any] = {"list": items}
+    if total != "missing":
         data["total"] = total
     return {"code": 200, "msg": "Success", "data": data}
 
@@ -129,21 +133,27 @@ def _list_page(key: str, ids: list[str] | None, total: int | None) -> dict[str, 
         ),
         pytest.param([(["A", "B"], 3), (None, 3)], ["A", "B"], id="null_page"),
         pytest.param([(None, 0)], [], id="empty"),
-        pytest.param([(["A", "B"], None)], ["A", "B"], id="no_total"),
+        pytest.param([(["A", "B"], "missing")], ["A", "B"], id="no_total"),
+        pytest.param([(["A", "B"], None)], ["A", "B"], id="null_total"),
         pytest.param([(["A", "B"], 6), (["A", "B"], 6)], ["A", "B"], id="page_ignored"),
+        pytest.param(
+            [(["A", "B"], 5), (["B", "C"], 5), (["D", "E"], 5)],
+            ["A", "B", "C", "D", "E"],
+            id="page_shifted",
+        ),
     ],
 )
 async def test_get_list_pages(
     method: str,
     path: str,
     key: str,
-    pages: list[tuple[list[str] | None, int | None]],
+    pages: list[tuple[list[str] | None, int | str | None]],
     expected: list[str],
 ) -> None:
     with aioresponses() as m:
         _mock_sign_in(m)
-        for ids, total in pages:
-            m.post(f"{BASE}{path}", payload=_list_page(key, ids, total))
+        for num, (ids, total) in enumerate(pages):
+            m.post(f"{BASE}{path}", payload=_list_page(key, ids, total, num))
 
         async with ClientSession() as session:
             client = NepViewer(session, "test@example.com", "password")
