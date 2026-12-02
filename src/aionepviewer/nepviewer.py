@@ -141,8 +141,8 @@ class NepViewer:
             if not new:
                 break
             items |= new
-            # Without a total, stop after one page instead of risking a loop.
-            if len(items) >= (data.get("total") or 0):
+            # Without a total, go on until a page adds nothing, as above.
+            if (total := data.get("total")) is not None and len(items) >= total:
                 break
         return list(items.values())
 
