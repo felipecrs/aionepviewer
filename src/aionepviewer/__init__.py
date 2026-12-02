@@ -25,6 +25,7 @@ from .models.device import (
     DeviceOverviewItem,
     DeviceStatisticsOverview,
     DeviceWifiOta,
+    ParameterReading,
     PowerParameter,
 )
 from .models.energy import (
@@ -86,6 +87,7 @@ __all__ = [
     "DeviceOverviewItem",
     "DeviceModules",
     "DeviceWifiOta",
+    "ParameterReading",
     "PowerParameter",
     # Product models
     "ProductFunction",

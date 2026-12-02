@@ -6,8 +6,10 @@ import asyncio
 import copy
 import hashlib
 import json
+from datetime import date, datetime
 from typing import Any
 from unittest.mock import AsyncMock, Mock
+from zoneinfo import ZoneInfo
 
 import aiohttp
 import pytest
@@ -15,7 +17,7 @@ from aiohttp import ClientSession
 from aioresponses import CallbackResult, aioresponses
 from yarl import URL
 
-from aionepviewer import NepViewer
+from aionepviewer import NepViewer, ParameterReading, PowerParameter
 from aionepviewer.auth import read_response
 from aionepviewer.const import API_BASE_PATH, DEFAULT_HOST, REQUEST_TIMEOUT
 from aionepviewer.exceptions import (
@@ -332,6 +334,128 @@ async def test_get_site_modules_single_page() -> None:
 
     assert json.loads(call.kwargs["data"]) == {"sid": "US_TEST_SITE", "page": 1}
     assert not modules_data.is_all
+
+
+PARAMETERS = [
+    PowerParameter({"name": "Production", "unit": "W"}),
+    PowerParameter({"name": "AC Voltage", "unit": "V"}),
+    PowerParameter({"name": "AC Frequency", "unit": "Hz"}),
+    PowerParameter({"name": "Temperature", "unit": "°C"}),
+]
+DAY = date(2026, 12, 2)
+SAO_PAULO = ZoneInfo("America/Sao_Paulo")
+
+
+def _chart(x_axis: list[str], series: dict[str, list[Any]]) -> Any:
+    return {
+        "code": 200,
+        "msg": "Success",
+        "data": {
+            "legend": list(series),
+            "xAxisData": x_axis,
+            "series": [
+                {"name": name, "unit": "", "stack": "", "data": data}
+                for name, data in series.items()
+            ],
+            "weatherSeries": [],
+        },
+    }
+
+
+async def test_get_device_parameter_readings() -> None:
+    """The chart has no units, so they come from the parameters."""
+    chart = _chart(
+        ["05:00", "18:28", "18:33"],
+        {
+            "Production": [None, None, None],
+            "AC Voltage": [243, 236, 240],
+            "AC Frequency": [60.1, 60, "-"],
+            "Temperature": [21, 29, 28],
+        },
+    )
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/statistics/echarts", payload=chart)
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            readings = await client.get_device_parameter_readings(
+                "AABB1122", PARAMETERS, DAY, SAO_PAULO
+            )
+
+        (call,) = _calls(m, "/device/statistics/echarts")
+
+    assert json.loads(call.kwargs["data"]) == {
+        "types": 1,
+        "sn": "AABB1122",
+        "date": "2026-12-02",
+        "weatherHours": False,
+        "minInterval": 1,
+        "lines": ["Production", "AC Voltage", "AC Frequency", "Temperature"],
+    }
+    assert readings == {
+        "AC Voltage": ParameterReading(
+            value=240, unit="V", time=datetime(2026, 12, 2, 18, 33, tzinfo=SAO_PAULO)
+        ),
+        "AC Frequency": ParameterReading(
+            value=60, unit="Hz", time=datetime(2026, 12, 2, 18, 28, tzinfo=SAO_PAULO)
+        ),
+        "Temperature": ParameterReading(
+            value=28, unit="°C", time=datetime(2026, 12, 2, 18, 33, tzinfo=SAO_PAULO)
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("x_axis", "data"),
+    [(["24:00"], [240]), (["18:28", "18:33"], [240])],
+    ids=["bad_time", "missing_time"],
+)
+async def test_get_device_parameter_readings_unexpected_chart(
+    x_axis: list[str], data: list[Any]
+) -> None:
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(
+            f"{BASE}/device/statistics/echarts",
+            payload=_chart(x_axis, {"AC Voltage": data}),
+        )
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            with pytest.raises(NepApiError):
+                await client.get_device_parameter_readings(
+                    "AABB1122", PARAMETERS, DAY, SAO_PAULO
+                )
+
+
+async def test_get_device_parameter_readings_before_first_report() -> None:
+    """Right after midnight, the chart of the day is empty."""
+    with aioresponses() as m:
+        _mock_sign_in(m)
+        m.post(f"{BASE}/device/statistics/echarts", payload=_chart([], {}))
+
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            readings = await client.get_device_parameter_readings(
+                "AABB1122", PARAMETERS, DAY, SAO_PAULO
+            )
+
+    assert readings == {}
+
+
+async def test_get_device_parameter_readings_without_parameters() -> None:
+    """Without lines, the chart would have the production instead."""
+    with aioresponses() as m:
+        async with ClientSession() as session:
+            client = NepViewer(session, "test@example.com", "password")
+            readings = await client.get_device_parameter_readings(
+                "AABB1122", [], DAY, SAO_PAULO
+            )
+
+        assert not m.requests
+
+    assert readings == {}
 
 
 @pytest.mark.parametrize("code", [401, 202, 203, 204, 258])

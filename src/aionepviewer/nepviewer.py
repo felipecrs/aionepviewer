@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import itertools
+from datetime import date, datetime, tzinfo
 from typing import Any
 
 import aiohttp
 
 from .auth import NepAuth, read_response
 from .const import DEFAULT_HOST
-from .exceptions import NepAuthError, NepSessionError
+from .exceptions import NepApiError, NepAuthError, NepSessionError
 from .models.auth import AccountInfo, AuthData
 from .models.chart import ChartData, ChartType, DateStatistics, DateStatisticsType
 from .models.device import (
@@ -17,6 +18,7 @@ from .models.device import (
     DeviceDetail,
     DeviceStatisticsOverview,
     DeviceWifiOta,
+    ParameterReading,
     PowerParameter,
 )
 from .models.module import SiteModulesData
@@ -326,6 +328,64 @@ class NepViewer:
                 body["lines"] = lines
         data = await self._request("POST", "/device/statistics/echarts", json_body=body)
         return ChartData(data)
+
+    async def get_device_parameter_readings(
+        self,
+        sn: str,
+        parameters: list[PowerParameter],
+        day: date,
+        time_zone: tzinfo,
+    ) -> dict[str, ParameterReading]:
+        """Get the last value that a device reported for each parameter on a day.
+
+        Parameters
+        ----------
+        sn:
+            Device serial number.
+        parameters:
+            The parameters to read, from :meth:`get_device_power_parameters`.
+            The units come from them, as the chart has none.
+        day:
+            The day in the time zone of the site, usually today.
+        time_zone:
+            The time zone of the site. The chart has the local times of day.
+
+        Returns
+        -------
+        dict[str, ParameterReading]
+            The readings by parameter name. A parameter without a value on
+            that day is left out, so the result is empty before the device
+            first reports, for example right after midnight.
+        """
+        if not parameters:
+            return {}
+        chart = await self.get_device_statistics_chart(
+            sn,
+            ChartType.DAY,
+            date=f"{day:%Y-%m-%d}",
+            lines=[parameter.name for parameter in parameters],
+        )
+        units = {parameter.name: parameter.unit for parameter in parameters}
+        readings: dict[str, ParameterReading] = {}
+        try:
+            for series in chart.series:
+                points = [
+                    (label, value)
+                    for label, value in zip(chart.x_axis_data, series.data, strict=True)
+                    if isinstance(value, int | float)
+                ]
+                if points:
+                    label, value = points[-1]
+                    readings[series.name] = ParameterReading(
+                        value=value,
+                        unit=units.get(series.name, ""),
+                        time=datetime.combine(
+                            day, datetime.strptime(label, "%H:%M").time(), time_zone
+                        ),
+                    )
+        except ValueError as err:
+            raise NepApiError(200, f"Unexpected chart: {chart.raw_data!r}") from err
+        return readings
 
     async def get_device_date_statistics(
         self,
