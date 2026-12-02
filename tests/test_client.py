@@ -121,10 +121,16 @@ def _list_page(key: str, ids: list[str] | None, total: int | None) -> dict[str, 
         pytest.param(
             [(["A", "B"], 4), (["C", "D"], 4)], ["A", "B", "C", "D"], id="total"
         ),
-        pytest.param([(["A", "B"], 5), (["C"], 5)], ["A", "B", "C"], id="short_page"),
+        pytest.param(
+            [(["A"], 3), (["B"], 3), (["C"], 3)], ["A", "B", "C"], id="capped_page"
+        ),
+        pytest.param(
+            [(["A", "B"], 5), (["C"], 5), ([], 5)], ["A", "B", "C"], id="total_too_high"
+        ),
         pytest.param([(["A", "B"], 3), (None, 3)], ["A", "B"], id="null_page"),
         pytest.param([(None, 0)], [], id="empty"),
         pytest.param([(["A", "B"], None)], ["A", "B"], id="no_total"),
+        pytest.param([(["A", "B"], 6), (["A", "B"], 6)], ["A", "B"], id="page_ignored"),
     ],
 )
 async def test_get_list_pages(

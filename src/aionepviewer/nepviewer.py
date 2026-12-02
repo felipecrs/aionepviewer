@@ -119,6 +119,7 @@ class NepViewer:
     ) -> list[dict[str, Any]]:
         """Get one page of a paged list, or every page if page_num is None."""
         items: list[dict[str, Any]] = []
+        previous: list[dict[str, Any]] = []
         for num in itertools.count() if page_num is None else [page_num]:
             data = await self._request(
                 "POST",
@@ -129,11 +130,15 @@ class NepViewer:
                     "sort": [],
                 },
             )
-            # Past the last page, the device list is null instead of empty.
-            page = data.get("list") or []
+            page = data.get("list")
+            # Past the last page, the list is empty or null. An API that ignores
+            # the page number repeats itself.
+            if not page or page == previous:
+                break
             items += page
+            previous = page
             # Without a total, stop after one page instead of risking a loop.
-            if len(page) < page_size or len(items) >= (data.get("total") or 0):
+            if len(items) >= (data.get("total") or 0):
                 break
         return items
 
